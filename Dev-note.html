@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dev Notes</title>
+<style>
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #15171c; color: #eee; }
+  main { max-width: 800px; margin: auto; }
+  input, select, textarea, button { font: inherit; padding: 8px; border-radius: 6px; border: 1px solid #444; background: #22252d; color: #eee; }
+  button { cursor: pointer; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .grow { flex: 1; min-width: 150px; }
+  textarea { box-sizing: border-box; width: 100%; min-height: 260px; }
+  #list { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+  #list .tab { width: 160px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #list .active { border-color: #6ab0ff; }
+  #board { position: relative; height: 400px; overflow: auto; border: 1px dashed #666; border-radius: 6px; cursor: text; }
+  #board textarea { position: absolute; width: 160px; height: 60px; min-height: 60px; resize: both; cursor: auto; }
+  #files img { display: block; max-width: 100%; max-height: 300px; margin-bottom: 4px; }
+  #files a { color: #6ab0ff; margin-right: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dev Notes</h1>
+
+  <div class="row">
+    <button id="add">New note</button>
+    <button id="backup">Save to computer</button>
+    <button id="restore">Open saved file</button>
+    <input id="file" type="file" accept=".json" hidden>
+  </div>
+  <p id="fileStatus" role="status"></p>
+
+  <div class="row">
+    <input id="search" class="grow" placeholder="Search notes" aria-label="Search notes">
+  </div>
+
+  <div id="list"></div>
+
+  <section id="editor" hidden>
+    <div class="row">
+      <button id="download">Download</button>
+      <button id="remove">Delete</button>
+    </div>
+    <textarea id="body" aria-label="Note text"></textarea>
+    <p>Click any empty spot in the box below to add a note. Clear a note's text to remove it.</p>
+    <div id="board"></div>
+    <p><button id="attach">Add image or file</button> (up to 1 MB each)</p>
+    <input id="attachInput" type="file" multiple hidden>
+    <div id="files"></div>
+    <p id="status"></p>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let notes = [];
+let currentId = null;
+
+try {
+  notes = JSON.parse(localStorage.getItem("devNotes")) || [];
+} catch (error) {
+  notes = [];
+}
+
+function current() {
+  return notes.find(note => note.id === currentId);
+}
+
+function save() {
+  try {
+    localStorage.setItem("devNotes", JSON.stringify(notes));
+    $("status").textContent = "Saved in this browser";
+    return true;
+  } catch (error) {
+    $("status").textContent = "Could not save. Storage may be full.";
+    return false;
+  }
+}
+
+function fullText(note) {
+  return [note.body, ...(note.boxes || []).map(box => box.text)].join("\n\n");
+}
+
+function showList() {
+  const words = $("search").value.toLowerCase();
+  $("list").replaceChildren();
+
+  for (const note of notes) {
+    if (!(note.title + " " + fullText(note)).toLowerCase().includes(words)) continue;
+
+    if (note.id === currentId) {
+      const name = document.createElement("input");
+      name.id = "title";
+      name.className = "tab active";
+      name.value = note.title;
+      name.placeholder = "Untitled";
+      name.setAttribute("aria-label", "Note name");
+      name.oninput = () => {
+        note.title = name.value;
+        save();
+      };
+      $("list").append(name);
+    } else {
+      const button = document.createElement("button");
+      button.className = "tab";
+      button.textContent = note.title || "Untitled";
+      button.onclick = () => openNote(note.id);
+      $("list").append(button);
+    }
+  }
+}
+
+function resetDelete() {
+  deleteId = null;
+  $("remove").textContent = "Delete";
+}
+
+function addBox(note, box) {
+  const area = document.createElement("textarea");
+  area.value = box.text;
+  area.style.left = box.x + "px";
+  area.style.top = box.y + "px";
+  area.setAttribute("aria-label", "Board note");
+  area.oninput = () => {
+    box.text = area.value;
+    save();
+  };
+  area.onblur = () => {
+    if (area.value.trim()) return;
+    note.boxes = note.boxes.filter(other => other !== box);
+    area.remove();
+    save();
+  };
+  $("board").append(area);
+  return area;
+}
+
+function showFiles(note) {
+  $("files").replaceChildren();
+  for (const file of note.files || []) {
+    if (!String(file.data).startsWith("data:")) continue; // only embedded files
+    const item = document.createElement("p");
+    if (file.data.startsWith("data:image/")) {
+      const image = document.createElement("img");
+      image.src = file.data;
+      image.alt = file.name;
+      item.append(image);
+    }
+    const link = document.createElement("a");
+    link.href = file.data;
+    link.download = file.name;
+    link.textContent = file.name;
+    const remove = document.createElement("button");
+    remove.textContent = "Remove";
+    remove.onclick = () => {
+      note.files = note.files.filter(other => other !== file);
+      save();
+      showFiles(note);
+    };
+    item.append(link, remove);
+    $("files").append(item);
+  }
+}
+
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+function openNote(id) {
+  resetDelete();
+  currentId = id;
+  const note = current();
+  $("editor").hidden = !note;
+  if (note) {
+    $("body").value = note.body;
+    $("status").textContent = "";
+    $("board").replaceChildren();
+    (note.boxes || []).forEach(box => addBox(note, box));
+    showFiles(note);
+  }
+  showList();
+}
+
+$("add").onclick = () => {
+  const note = { id: Date.now(), title: "", body: "" };
+  notes.unshift(note);
+  $("search").value = "";
+  save();
+  openNote(note.id);
+  $("title").focus();
+};
+
+$("body").oninput = () => {
+  current().body = $("body").value;
+  save();
+};
+
+$("board").onclick = event => {
+  const board = $("board");
+  if (event.target !== board) return; // clicked an existing box
+  const edge = board.getBoundingClientRect();
+  const box = {
+    x: Math.round(event.clientX - edge.left - board.clientLeft + board.scrollLeft),
+    y: Math.round(event.clientY - edge.top - board.clientTop + board.scrollTop),
+    text: ""
+  };
+  const note = current();
+  note.boxes = note.boxes || []; // older notes have no boxes yet
+  note.boxes.push(box);
+  addBox(note, box).focus();
+  save();
+};
+
+let deleteId = null; // note waiting for a second click
+
+$("remove").onclick = () => {
+  if (deleteId !== currentId) {
+    deleteId = currentId;
+    $("remove").textContent = "Click again to delete";
+    return;
+  }
+  resetDelete();
+  notes = notes.filter(note => note.id !== currentId);
+  save();
+  openNote(null);
+};
+
+$("download").onclick = () => {
+  const note = current();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([fullText(note)], { type: "text/plain" }));
+  link.download = (note.title || "note").replace(/[^a-z0-9 _-]/gi, "") + ".txt";
+  link.click();
+  URL.revokeObjectURL(link.href);
+};
+
+$("backup").onclick = () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(notes, null, 2)], { type: "application/json" }));
+  link.download = "dev-notes.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
+$("restore").onclick = () => $("file").click();
+
+$("file").onchange = async () => {
+  const file = $("file").files[0];
+  if (!file) return;
+  try {
+    const loaded = JSON.parse(await file.text());
+    const valid = note => note && typeof note.id === "number" && typeof note.body === "string"
+      && typeof note.title === "string";
+    if (!Array.isArray(loaded) || !loaded.every(valid)) throw new Error("wrong format");
+    // add or update notes from the file, keep all others
+    const byId = new Map(notes.map(note => [note.id, note]));
+    loaded.forEach(note => byId.set(note.id, note));
+    notes = [...byId.values()];
+    $("fileStatus").textContent = `Opened ${loaded.length} note(s)`;
+    save();
+    openNote(null);
+  } catch (error) {
+    $("fileStatus").textContent = "That file isn't a Dev Notes save.";
+  }
+  $("file").value = "";
+};
+
+$("attach").onclick = () => $("attachInput").click();
+
+$("attachInput").onchange = async () => {
+  const note = current();
+  const problems = [];
+  for (const file of [...$("attachInput").files]) {
+    if (file.size > 1024 * 1024) {
+      problems.push(file.name + " is over 1 MB");
+      continue;
+    }
+    const added = { name: file.name, data: await readFile(file) };
+    note.files = [...(note.files || []), added];
+    if (!save()) {
+      note.files = note.files.filter(other => other !== added);
+      problems.push(file.name + " did not fit in browser storage");
+    }
+  }
+  $("attachInput").value = "";
+  if (current() !== note) return;
+  showFiles(note);
+  if (problems.length) $("status").textContent = problems.join(". ");
+};
+
+$("search").oninput = showList;
+showList();
+</script>
+</body>
+</html>
